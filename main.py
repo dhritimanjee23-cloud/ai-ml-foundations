@@ -42,6 +42,9 @@ class PassengerInput(BaseModel):
     fare: float = Field(..., ge=0, description="Ticket fare")
     embarked: Literal["S", "C", "Q"] = Field(..., description="Port of embarkation")
 
+@app.get("/")
+def root():
+    return {"message": "Titanic Predictor API is running. Visit /docs to test it."}
 
 @app.get("/health")
 def health_check():
@@ -97,3 +100,5 @@ def predict(passenger: PassengerInput):
         "survival_probability": round(survival_prob, 4),
         "top_drivers": drivers,
     }
+
+    
