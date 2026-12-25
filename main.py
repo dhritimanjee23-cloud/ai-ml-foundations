@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -20,12 +21,24 @@ explainer = shap.TreeExplainer(rf_model)
 # 2. Initialize FastAPI + allow Vite's local React dev server (CORS)
 app = FastAPI(title="Titanic Survival Predictor API", version="1.0.0")
 
+import os
+
+# ... keep your existing model loading & app = FastAPI(...) lines ...
+
+DEFAULT_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+extra_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=list(dict.fromkeys(DEFAULT_ORIGINS + extra_origins)),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
