@@ -1,33 +1,73 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { DEFAULT_PASSENGER, PRESET_SCENARIOS } from './presets';
 import ShapBars from './components/ShapBars';
+import SurvivalGauge from './components/SurvivalGauge';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
-const DEBOUNCE_MS = 250; // Bump to 400–500 if your Day 10 latency was >200 ms
+const DEBOUNCE_MS = 250;
+
+const PORT_META = {
+  C: { short: 'C', full: 'Cherbourg', code: 'CHE' },
+  Q: { short: 'Q', full: 'Queenstown', code: 'QUE' },
+  S: { short: 'S', full: 'Southampton', code: 'SOU' },
+};
+
+const DECK_META = {
+  1: { label: '1st Class', deck: 'A–C Promenade Deck' },
+  2: { label: '2nd Class', deck: 'D–E Cabin Deck' },
+  3: { label: '3rd Class', deck: 'F–G Steerage Deck' },
+};
+
+function getTrackBg(val, min, max) {
+  const pct = ((val - min) / (max - min)) * 100;
+  return `linear-gradient(to right, var(--accent) 0%, var(--accent) ${pct}%, var(--track-bg) ${pct}%, var(--track-bg) 100%)`;
+}
+
+function getAgeTag(age) {
+  if (age <= 5) return 'Infant';
+  if (age <= 14) return 'Child';
+  if (age <= 24) return 'Young Adult';
+  if (age <= 54) return 'Adult';
+  return 'Senior';
+}
+
+function getFareTag(fare) {
+  if (fare < 15) return 'Steerage Ticket';
+  if (fare < 45) return 'Standard Fare';
+  if (fare < 120) return 'First-Class Cabin';
+  return 'Grand Suite';
+}
 
 function App() {
+  const [theme, setTheme] = useState('dark');
   const [form, setForm] = useState(DEFAULT_PASSENGER);
   const [activePreset, setActivePreset] = useState('first-class-woman');
   const [liveMode, setLiveMode] = useState(true);
 
   const [apiStatus, setApiStatus] = useState('checking'); // 'checking' | 'online' | 'offline'
+  const [healthAttempt, setHealthAttempt] = useState(0);
   const [result, setResult] = useState(null);
   const [baselineProb, setBaselineProb] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  // Set true on initial load or preset click so the next response becomes the baseline
   const shouldSetBaselineRef = useRef(true);
 
-  // Derived features (mirrors main.py server-side engineering)
+  useEffect(() => {
+    document.documentElement.setAttribute('data-bs-theme', theme);
+  }, [theme]);
+
   const familySize = Number(form.sibsp) + Number(form.parch) + 1;
   const farePerPerson = (Number(form.fare) / familySize).toFixed(2);
+  const portInfo = PORT_META[form.embarked] || PORT_META.C;
+  const deckInfo = DECK_META[form.pclass] || DECK_META[1];
 
-  // Check backend /health once on mount
+  // Check backend /health on mount or manual retry
   useEffect(() => {
     const controller = new AbortController();
 
     async function checkHealth() {
+      setApiStatus('checking');
       try {
         const res = await fetch(`${API_BASE_URL}/health`, { signal: controller.signal });
         if (!res.ok) throw new Error('Unhealthy response');
@@ -40,7 +80,7 @@ function App() {
 
     checkHealth();
     return () => controller.abort();
-  }, []);
+  }, [healthAttempt]);
 
   const runPrediction = useCallback(async (currentForm, signal) => {
     const payload = {
@@ -53,7 +93,6 @@ function App() {
       embarked: currentForm.embarked,
     };
 
-    // Guard against invalid intermediate values while typing
     const invalid =
       Number.isNaN(payload.age) ||
       payload.age < 0 ||
@@ -108,18 +147,15 @@ function App() {
       if (err.name === 'AbortError') return;
       setError(
         err.message === 'Failed to fetch'
-          ? `Could not reach backend at ${API_BASE_URL}. Make sure uvicorn main:app --reload is running.`
+          ? `Could not reach backend at ${API_BASE_URL}. If Render just woke up, wait a few seconds and retry.`
           : err.message
       );
       setApiStatus('offline');
     } finally {
-      if (!signal?.aborted) {
-        setLoading(false);
-      }
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
-  // Debounced auto-prediction whenever Live "What-If" Mode is enabled
   useEffect(() => {
     if (!liveMode) return;
 
@@ -155,73 +191,157 @@ function App() {
     if (result) setBaselineProb(result.survival_probability);
   };
 
-  const probabilityPct = result ? Math.round(result.survival_probability * 1000) / 10 : null;
   const deltaPp =
     result && baselineProb !== null
       ? Math.round((result.survival_probability - baselineProb) * 1000) / 10
       : null;
 
   return (
-    <div className="min-vh-100 bg-light py-4">
-      <div className="container" style={{ maxWidth: '1020px' }}>
-        {/* Header + Status Pill */}
-        <header className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4 pb-3 border-bottom">
-          <div>
-            <h1 className="h3 fw-bold mb-1">Titanic Survival Predictor</h1>
-            <p className="text-secondary small mb-0">
-              Live &ldquo;What-If&rdquo; Simulator &bull; FastAPI + Scikit-Learn + Per-Prediction SHAP
-            </p>
-          </div>
-
-          <div className="d-flex align-items-center gap-3">
-            {/* Live What-If Toggle */}
-            <div className="form-check form-switch mb-0 bg-white border rounded-pill px-3 py-1 ps-5 shadow-sm">
-              <input
-                className="form-check-input"
-                type="checkbox"
-                role="switch"
-                id="liveModeSwitch"
-                checked={liveMode}
-                onChange={(e) => setLiveMode(e.target.checked)}
-              />
-              <label
-                className="form-check-label small fw-semibold"
-                htmlFor="liveModeSwitch"
+    <div className="min-vh-100 d-flex flex-column">
+      {/* Top Navbar */}
+      <header className="manifest-nav sticky-top">
+        <div className="container py-2 py-md-3" style={{ maxWidth: '1180px' }}>
+          <div className="d-flex flex-wrap justify-content-between align-items-center gap-2">
+            {/* Brand Identity */}
+            <div className="d-flex align-items-center gap-2">
+              <div
+                className="d-flex align-items-center justify-content-center rounded-3 flex-shrink-0"
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  background: 'var(--accent-tint)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--accent)',
+                }}
               >
-                Live What-If
-              </label>
+                {/* Inline Compass Rose Mark */}
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <circle cx="12" cy="12" r="9" />
+                  <polygon points="12,5 14.2,12 12,19 9.8,12" fill="currentColor" stroke="none" />
+                  <circle cx="12" cy="12" r="1.6" fill="var(--bg-canvas)" stroke="none" />
+                </svg>
+              </div>
+              <div>
+                <div className="font-mono text-accent fw-bold" style={{ fontSize: '0.66rem', letterSpacing: '0.16em' }}>
+                  RMS TITANIC &bull; APRIL 1912
+                </div>
+                <div className="font-display fw-bold lh-1" style={{ fontSize: '1.15rem' }}>
+                  Survival Telemetry
+                </div>
+              </div>
             </div>
 
-            <span
-              className={`badge rounded-pill px-3 py-2 ${
-                apiStatus === 'online'
-                  ? 'text-bg-success'
-                  : apiStatus === 'offline'
-                  ? 'text-bg-danger'
-                  : 'text-bg-secondary'
-              }`}
-            >
-              {apiStatus === 'online' && 'API Online'}
-              {apiStatus === 'offline' && 'API Offline'}
-              {apiStatus === 'checking' && 'Checking API...'}
-            </span>
-          </div>
-        </header>
+            {/* Right Controls */}
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              {/* Live What-If Toggle */}
+              <div
+                className="d-flex align-items-center gap-2 px-3 py-1 rounded-pill"
+                style={{ background: 'var(--surface-elevated)', border: '1px solid var(--border-soft)' }}
+              >
+                <div className="form-check form-switch mb-0 d-flex align-items-center gap-2 ps-0">
+                  <input
+                    className="form-check-input m-0"
+                    type="checkbox"
+                    role="switch"
+                    id="liveModeSwitch"
+                    checked={liveMode}
+                    onChange={(e) => setLiveMode(e.target.checked)}
+                    style={{ cursor: 'pointer' }}
+                  />
+                  <label
+                    className="form-check-label font-mono fw-semibold mb-0"
+                    htmlFor="liveModeSwitch"
+                    style={{ fontSize: '0.73rem', cursor: 'pointer' }}
+                  >
+                    Live
+                  </label>
+                </div>
+              </div>
 
-        {/* Preset Scenario Buttons */}
-        <section className="mb-4">
-          <div className="small fw-semibold text-secondary text-uppercase mb-2">
-            Preset Scenarios <span className="fw-normal text-lowercase">(resets baseline)</span>
+              {/* API Health Indicator */}
+              <span
+                className="d-inline-flex align-items-center gap-2 px-3 py-1 rounded-pill font-mono fw-semibold"
+                style={{
+                  fontSize: '0.72rem',
+                  background: 'var(--surface-elevated)',
+                  border: '1px solid var(--border-soft)',
+                }}
+              >
+                <span
+                  className={`sonar-dot ${
+                    apiStatus === 'online'
+                      ? 'sonar-online'
+                      : apiStatus === 'offline'
+                      ? 'sonar-offline'
+                      : 'sonar-checking'
+                  }`}
+                />
+                {apiStatus === 'online' && 'API Online'}
+                {apiStatus === 'checking' && 'Waking API...'}
+                {apiStatus === 'offline' && 'API Offline'}
+              </span>
+
+              {/* Theme Switch */}
+              <button
+                type="button"
+                onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                className="btn btn-sm rounded-pill px-3 font-mono"
+                style={{
+                  fontSize: '0.72rem',
+                  background: 'var(--surface-elevated)',
+                  border: '1px solid var(--border-soft)',
+                  color: 'var(--ink-primary)',
+                }}
+                aria-label="Toggle color theme"
+              >
+                {theme === 'dark' ? '☀ Light' : '☾ Dark'}
+              </button>
+            </div>
           </div>
-          <div className="d-flex flex-wrap gap-2">
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="container py-4 py-lg-5 flex-grow-1" style={{ maxWidth: '1180px' }}>
+        {/* Compact Hero Header */}
+        <section className="mb-4">
+          <div className="d-flex flex-column flex-lg-row justify-content-between align-items-lg-end gap-3">
+            <div>
+              <span className="font-mono text-accent fw-semibold" style={{ fontSize: '0.72rem', letterSpacing: '0.14em' }}>
+                EXPLAINABLE ML SIMULATOR &bull; FASTAPI + SHAP
+              </span>
+              <h1 className="font-display fw-bold mt-1 mb-2" style={{ fontSize: 'clamp(1.75rem, 3.2vw, 2.55rem)' }}>
+                Who boarded the lifeboats?
+              </h1>
+              <p className="muted-ink mb-0" style={{ maxWidth: '58ch', fontSize: '0.94rem' }}>
+                Dial passenger class, age, fare, and family size to watch survival odds and per-prediction SHAP feature contributions update in real time.
+              </p>
+            </div>
+
+            {apiStatus === 'offline' && (
+              <button
+                type="button"
+                onClick={() => setHealthAttempt((n) => n + 1)}
+                className="btn btn-sm btn-brass rounded-pill px-3 font-mono align-self-start"
+              >
+                ↻ Retry API Connection
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* Preset Manifest Chips */}
+        <section className="mb-4">
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <span className="font-mono muted-ink text-uppercase me-1" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
+              Presets:
+            </span>
             {PRESET_SCENARIOS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
                 onClick={() => applyPreset(preset)}
-                className={`btn btn-sm rounded-pill px-3 ${
-                  activePreset === preset.id ? 'btn-dark' : 'btn-outline-secondary'
-                }`}
+                className={`preset-chip ${activePreset === preset.id ? 'is-active' : ''}`}
               >
                 {preset.label}
               </button>
@@ -229,286 +349,332 @@ function App() {
           </div>
         </section>
 
-        <div className="row g-4">
-          {/* Left Column: Passenger Input Form */}
-          <div className="col-lg-7">
-            <form onSubmit={handleManualPredict} className="card shadow-sm border-0 rounded-4 p-4">
-              <h2 className="h5 fw-bold mb-3">Passenger Profile</h2>
+        {/* Two-Column Interactive Workspace */}
+        <div className="row g-4 align-items-start">
+          {/* Left Column: Boarding Pass + Passenger Controls */}
+          <div className="col-lg-7 d-flex flex-column gap-4">
+            {/* Live Vintage Boarding Ticket */}
+            <div className="boarding-ticket p-3 p-sm-4">
+              <div className="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+                <div>
+                  <div className="font-mono text-accent fw-bold" style={{ fontSize: '0.68rem', letterSpacing: '0.14em' }}>
+                    BOARDING MANIFEST &bull; NO. 1912-ML
+                  </div>
+                  <div className="font-display fw-bold fs-4 mt-1">
+                    {form.sex === 'female' ? 'Female' : 'Male'}, {form.age} yrs &middot; {deckInfo.label}
+                  </div>
+                </div>
+                <span className="badge rounded-pill font-mono accent-pill px-3 py-2" style={{ fontSize: '0.72rem' }}>
+                  {portInfo.code} → NYC
+                </span>
+              </div>
 
-              <div className="row g-3">
-                {/* Ticket Class */}
-                <div className="col-sm-6">
-                  <label htmlFor="pclass" className="form-label fw-semibold small">
+              <div className="ticket-divider pt-3 row g-3 font-mono" style={{ fontSize: '0.75rem' }}>
+                <div className="col-6 col-sm-3">
+                  <div className="muted-ink" style={{ fontSize: '0.64rem', letterSpacing: '0.08em' }}>DECK</div>
+                  <div className="fw-semibold">{deckInfo.deck.split(' ')[0]}</div>
+                </div>
+                <div className="col-6 col-sm-3">
+                  <div className="muted-ink" style={{ fontSize: '0.64rem', letterSpacing: '0.08em' }}>PORT</div>
+                  <div className="fw-semibold">{portInfo.full}</div>
+                </div>
+                <div className="col-6 col-sm-3">
+                  <div className="muted-ink" style={{ fontSize: '0.64rem', letterSpacing: '0.08em' }}>PARTY</div>
+                  <div className="fw-semibold">
+                    {familySize} {familySize === 1 ? '(Solo)' : 'total'}
+                  </div>
+                </div>
+                <div className="col-6 col-sm-3">
+                  <div className="muted-ink" style={{ fontSize: '0.64rem', letterSpacing: '0.08em' }}>FARE / PERSON</div>
+                  <div className="fw-semibold text-accent">£{farePerPerson}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Passenger Controls */}
+            <form onSubmit={handleManualPredict} className="deck-panel p-3 p-sm-4">
+              <div className="d-flex justify-content-between align-items-center mb-3">
+                <h2 className="h5 fw-bold mb-0 font-display">Adjust Passenger Profile</h2>
+                <span className="font-mono muted-ink" style={{ fontSize: '0.68rem' }}>
+                  {liveMode ? 'AUTO-SYNC ON' : 'MANUAL MODE'}
+                </span>
+              </div>
+
+              <div className="row g-4">
+                {/* Ticket Class Segmented Selector */}
+                <div className="col-sm-7">
+                  <label className="font-mono muted-ink text-uppercase d-block mb-2" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
                     Ticket Class
                   </label>
-                  <select
-                    id="pclass"
-                    className="form-select"
-                    value={form.pclass}
-                    onChange={(e) => updateField('pclass', Number(e.target.value))}
-                  >
-                    <option value={1}>1st Class (Upper)</option>
-                    <option value={2}>2nd Class (Middle)</option>
-                    <option value={3}>3rd Class (Lower)</option>
-                  </select>
+                  <div className="seg-group" role="group" aria-label="Ticket class">
+                    {[
+                      { val: 1, label: '1st' },
+                      { val: 2, label: '2nd' },
+                      { val: 3, label: '3rd' },
+                    ].map((cls) => (
+                      <button
+                        key={cls.val}
+                        type="button"
+                        onClick={() => updateField('pclass', cls.val)}
+                        className={`seg-btn ${Number(form.pclass) === cls.val ? 'is-active' : ''}`}
+                      >
+                        {cls.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                {/* Sex */}
-                <div className="col-sm-6">
-                  <label htmlFor="sex" className="form-label fw-semibold small">
+                {/* Sex Segmented Selector */}
+                <div className="col-sm-5">
+                  <label className="font-mono muted-ink text-uppercase d-block mb-2" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
                     Sex
                   </label>
-                  <select
-                    id="sex"
-                    className="form-select"
-                    value={form.sex}
-                    onChange={(e) => updateField('sex', e.target.value)}
-                  >
-                    <option value="female">Female</option>
-                    <option value="male">Male</option>
-                  </select>
+                  <div className="seg-group" role="group" aria-label="Sex">
+                    {[
+                      { val: 'female', label: 'Female' },
+                      { val: 'male', label: 'Male' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.val}
+                        type="button"
+                        onClick={() => updateField('sex', opt.val)}
+                        className={`seg-btn ${form.sex === opt.val ? 'is-active' : ''}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {/* Age Slider */}
                 <div className="col-12">
-                  <div className="d-flex justify-content-between align-items-center mb-1">
-                    <label htmlFor="age" className="form-label fw-semibold small mb-0">
-                      Age (years)
+                  <div className="d-flex justify-content-between align-items-center mb-2">
+                    <label htmlFor="age" className="font-mono muted-ink text-uppercase mb-0" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
+                      Age &middot; <span className="text-accent">{getAgeTag(form.age)}</span>
                     </label>
-                    <span className="badge text-bg-light border font-monospace">{form.age} yrs</span>
+                    <span className="badge rounded-pill font-mono accent-pill px-2 py-1" style={{ fontSize: '0.76rem' }}>
+                      {form.age} yrs
+                    </span>
                   </div>
                   <input
                     id="age"
                     type="range"
-                    className="form-range"
+                    className="nautical-range"
                     min="0"
                     max="100"
                     step="1"
                     value={form.age}
                     onChange={(e) => updateField('age', Number(e.target.value))}
+                    style={{ background: getTrackBg(form.age, 0, 100) }}
                   />
+                  <div className="d-flex justify-content-between font-mono muted-ink mt-1" style={{ fontSize: '0.65rem' }}>
+                    <span>0</span>
+                    <span>25</span>
+                    <span>50</span>
+                    <span>75</span>
+                    <span>100</span>
+                  </div>
                 </div>
 
                 {/* Fare Slider */}
                 <div className="col-12">
-                  <div className="d-flex justify-content-between align-items-center mb-1">
-                    <label htmlFor="fare" className="form-label fw-semibold small mb-0">
-                      Ticket Fare (£)
+                  <div className="d-flex justify-content-between align-items-center mb-2">
+                    <label htmlFor="fare" className="font-mono muted-ink text-uppercase mb-0" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
+                      Ticket Fare (1912 £) &middot; <span className="text-accent">{getFareTag(form.fare)}</span>
                     </label>
-                    <span className="badge text-bg-light border font-monospace">
+                    <span className="badge rounded-pill font-mono accent-pill px-2 py-1" style={{ fontSize: '0.76rem' }}>
                       £{Number(form.fare).toFixed(2)}
                     </span>
                   </div>
                   <input
                     id="fare"
                     type="range"
-                    className="form-range"
+                    className="nautical-range"
                     min="0"
                     max="512"
                     step="0.5"
                     value={form.fare}
                     onChange={(e) => updateField('fare', Number(e.target.value))}
+                    style={{ background: getTrackBg(form.fare, 0, 512) }}
                   />
+                  <div className="d-flex justify-content-between font-mono muted-ink mt-1" style={{ fontSize: '0.65rem' }}>
+                    <span>£0</span>
+                    <span>£128</span>
+                    <span>£256</span>
+                    <span>£384</span>
+                    <span>£512</span>
+                  </div>
                 </div>
 
-                {/* Siblings / Spouses */}
-                <div className="col-sm-4">
-                  <label htmlFor="sibsp" className="form-label fw-semibold small">
+                {/* Siblings / Spouses Stepper */}
+                <div className="col-sm-6">
+                  <label className="font-mono muted-ink text-uppercase d-block mb-2" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
                     Siblings / Spouses
                   </label>
-                  <input
-                    id="sibsp"
-                    type="number"
-                    className="form-control"
-                    min="0"
-                    max="20"
-                    value={form.sibsp}
-                    onChange={(e) => updateField('sibsp', Number(e.target.value))}
-                  />
+                  <div className="deck-inset p-2 d-flex align-items-center justify-content-between">
+                    <button
+                      type="button"
+                      className="stepper-btn"
+                      aria-label="Decrease siblings or spouses"
+                      disabled={Number(form.sibsp) <= 0}
+                      onClick={() => updateField('sibsp', Math.max(0, Number(form.sibsp) - 1))}
+                    >
+                      &minus;
+                    </button>
+                    <span className="font-mono fw-bold fs-5">{form.sibsp}</span>
+                    <button
+                      type="button"
+                      className="stepper-btn"
+                      aria-label="Increase siblings or spouses"
+                      disabled={Number(form.sibsp) >= 20}
+                      onClick={() => updateField('sibsp', Math.min(20, Number(form.sibsp) + 1))}
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
 
-                {/* Parents / Children */}
-                <div className="col-sm-4">
-                  <label htmlFor="parch" className="form-label fw-semibold small">
+                {/* Parents / Children Stepper */}
+                <div className="col-sm-6">
+                  <label className="font-mono muted-ink text-uppercase d-block mb-2" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
                     Parents / Children
                   </label>
-                  <input
-                    id="parch"
-                    type="number"
-                    className="form-control"
-                    min="0"
-                    max="20"
-                    value={form.parch}
-                    onChange={(e) => updateField('parch', Number(e.target.value))}
-                  />
+                  <div className="deck-inset p-2 d-flex align-items-center justify-content-between">
+                    <button
+                      type="button"
+                      className="stepper-btn"
+                      aria-label="Decrease parents or children"
+                      disabled={Number(form.parch) <= 0}
+                      onClick={() => updateField('parch', Math.max(0, Number(form.parch) - 1))}
+                    >
+                      &minus;
+                    </button>
+                    <span className="font-mono fw-bold fs-5">{form.parch}</span>
+                    <button
+                      type="button"
+                      className="stepper-btn"
+                      aria-label="Increase parents or children"
+                      disabled={Number(form.parch) >= 20}
+                      onClick={() => updateField('parch', Math.min(20, Number(form.parch) + 1))}
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
 
-                {/* Port of Embarkation */}
-                <div className="col-sm-4">
-                  <label htmlFor="embarked" className="form-label fw-semibold small">
-                    Embarked Port
+                {/* Port of Embarkation Segmented Selector */}
+                <div className="col-12">
+                  <label className="font-mono muted-ink text-uppercase d-block mb-2" style={{ fontSize: '0.68rem', letterSpacing: '0.1em' }}>
+                    Port of Embarkation
                   </label>
-                  <select
-                    id="embarked"
-                    className="form-select"
-                    value={form.embarked}
-                    onChange={(e) => updateField('embarked', e.target.value)}
-                  >
-                    <option value="C">Cherbourg (C)</option>
-                    <option value="Q">Queenstown (Q)</option>
-                    <option value="S">Southampton (S)</option>
-                  </select>
+                  <div className="seg-group" role="group" aria-label="Port of embarkation">
+                    {[
+                      { val: 'C', label: 'Cherbourg (C)' },
+                      { val: 'Q', label: 'Queenstown (Q)' },
+                      { val: 'S', label: 'Southampton (S)' },
+                    ].map((port) => (
+                      <button
+                        key={port.val}
+                        type="button"
+                        onClick={() => updateField('embarked', port.val)}
+                        className={`seg-btn ${form.embarked === port.val ? 'is-active' : ''}`}
+                      >
+                        {port.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
-              {/* Derived Engineered Features Preview */}
-              <div className="mt-3 p-2 px-3 rounded-3 bg-light border d-flex flex-wrap gap-3 small text-secondary">
-                <span>
-                  <strong className="text-dark">Family Size:</strong> {familySize}
-                  {familySize === 1 ? ' (Solo)' : ''}
-                </span>
-                <span>
-                  <strong className="text-dark">Fare / Person:</strong> £{farePerPerson}
-                </span>
-              </div>
-
-              {/* Show manual Predict button prominently when Live Mode is OFF */}
               {!liveMode && (
                 <button
                   type="submit"
-                  className="btn btn-dark btn-lg w-100 rounded-3 mt-4 fw-semibold"
+                  className="btn btn-brass btn-lg w-100 rounded-3 mt-4"
                   disabled={loading}
                 >
                   {loading ? (
                     <>
                       <span className="spinner-border spinner-border-sm me-2" role="status" />
-                      Predicting...
+                      Computing Prediction...
                     </>
                   ) : (
                     'Predict Survival'
                   )}
                 </button>
               )}
-
-              {liveMode && (
-                <p className="text-secondary small text-center mt-3 mb-0">
-                  Drag any slider or change a dropdown to update predictions automatically.
-                </p>
-              )}
             </form>
           </div>
 
-          {/* Right Column: Live Prediction & SHAP Visuals */}
+          {/* Right Column: Sticky Telemetry Gauge & SHAP Breakdown */}
           <div className="col-lg-5">
-            <div className="card shadow-sm border-0 rounded-4 p-4 h-100">
+            <div className="deck-panel p-3 p-sm-4 sticky-telemetry">
               <div className="d-flex justify-content-between align-items-center mb-3">
-                <h2 className="h5 fw-bold mb-0">Prediction Result</h2>
+                <span className="font-mono text-accent fw-semibold text-uppercase" style={{ fontSize: '0.72rem', letterSpacing: '0.1em' }}>
+                  Model Output
+                </span>
                 {loading && (
-                  <span className="badge text-bg-light border text-secondary d-inline-flex align-items-center gap-1">
+                  <span className="d-inline-flex align-items-center gap-1 font-mono muted-ink" style={{ fontSize: '0.7rem' }}>
                     <span className="spinner-border spinner-border-sm" style={{ width: '0.7rem', height: '0.7rem' }} />
-                    Updating...
+                    Updating
                   </span>
                 )}
               </div>
 
               {error && (
-                <div className="alert alert-danger small rounded-3" role="alert">
-                  <strong>Error:</strong> {error}
+                <div className="alert alert-danger small rounded-3 py-2 mb-3" role="alert">
+                  <strong>Signal Error:</strong> {error}
                 </div>
               )}
 
-              {!result && !error && (
-                <div className="text-secondary small my-auto text-center py-5">
+              {/* Radial Survival Gauge */}
+              <SurvivalGauge
+                probability={result?.survival_probability}
+                survived={result?.survived_prediction}
+                baselineProb={baselineProb}
+                deltaPp={deltaPp}
+              />
+
+              {/* Baseline Pin Bar */}
+              <div className="deck-inset p-2 px-3 my-4 d-flex justify-content-between align-items-center gap-2">
+                <span className="font-mono muted-ink" style={{ fontSize: '0.72rem' }}>
+                  Baseline:{' '}
+                  <strong style={{ color: 'var(--ink-primary)' }}>
+                    {baselineProb !== null ? `${(baselineProb * 100).toFixed(1)}%` : '—'}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={pinCurrentAsBaseline}
+                  disabled={!result}
+                  className="btn btn-sm p-0 border-0 bg-transparent font-mono fw-semibold text-accent"
+                  style={{ fontSize: '0.72rem' }}
+                >
+                  ◉ Pin current
+                </button>
+              </div>
+
+              {/* Diverging SHAP Bars */}
+              {result ? (
+                <ShapBars drivers={result.top_drivers} form={form} />
+              ) : (
+                <div className="text-center py-4 muted-ink small font-mono">
                   {liveMode
-                    ? 'Fetching initial prediction...'
-                    : 'Toggle Live What-If ON or click Predict Survival to query your model.'}
-                </div>
-              )}
-
-              {result && (
-                <div>
-                  {/* Verdict + Probability Progress Bar */}
-                  <div
-                    className={`p-3 rounded-3 mb-4 border ${
-                      result.survived_prediction === 1
-                        ? 'bg-success-subtle border-success-subtle'
-                        : 'bg-danger-subtle border-danger-subtle'
-                    }`}
-                  >
-                    <div className="d-flex justify-content-between align-items-center mb-1">
-                      <span className="small text-uppercase fw-semibold text-secondary">
-                        Model Verdict
-                      </span>
-
-                      {deltaPp !== null && deltaPp !== 0 && (
-                        <span
-                          className={`badge rounded-pill font-monospace ${
-                            deltaPp > 0 ? 'text-bg-success' : 'text-bg-danger'
-                          }`}
-                        >
-                          {deltaPp > 0 ? `↑ +${deltaPp}` : `↓ ${deltaPp}`} pp vs baseline
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="h4 fw-bold mb-2">
-                      {result.survived_prediction === 1
-                        ? 'Likely Survived'
-                        : 'Likely Did Not Survive'}
-                    </div>
-
-                    <div className="d-flex justify-content-between align-items-baseline small mb-1">
-                      <span className="fw-semibold">Survival Probability</span>
-                      <span className="fs-5 fw-bold font-monospace">{probabilityPct}%</span>
-                    </div>
-
-                    {/* Progress bar with subtle 50% threshold line */}
-                    <div className="position-relative">
-                      <div className="progress bg-white border" style={{ height: '16px' }}>
-                        <div
-                          className={`progress-bar ${
-                            result.survived_prediction === 1 ? 'bg-success' : 'bg-danger'
-                          }`}
-                          role="progressbar"
-                          style={{
-                            width: `${probabilityPct}%`,
-                            transition: 'width 0.3s ease',
-                          }}
-                          aria-valuenow={probabilityPct}
-                          aria-valuemin="0"
-                          aria-valuemax="100"
-                        />
-                      </div>
-                      <div
-                        className="position-absolute top-0 bottom-0 bg-dark"
-                        style={{ left: '50%', width: '2px', opacity: 0.35 }}
-                        title="50% decision threshold"
-                      />
-                    </div>
-
-                    <div className="d-flex justify-content-between align-items-center mt-2">
-                      <span className="text-secondary" style={{ fontSize: '0.72rem' }}>
-                        Baseline: {baselineProb !== null ? `${(baselineProb * 100).toFixed(1)}%` : '—'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={pinCurrentAsBaseline}
-                        className="btn btn-sm btn-link p-0 text-decoration-none fw-semibold"
-                        style={{ fontSize: '0.75rem' }}
-                      >
-                        Pin current as baseline
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Visual Diverging SHAP Bars */}
-                  <ShapBars drivers={result.top_drivers} form={form} />
+                    ? 'Waiting for initial inference...'
+                    : 'Click Predict Survival to load SHAP drivers.'}
                 </div>
               )}
             </div>
           </div>
         </div>
-      </div>
+      </main>
+
+      {/* Footer */}
+      <footer className="py-3 mt-2" style={{ borderTop: '1px solid var(--border-soft)' }}>
+        <div className="container d-flex flex-wrap justify-content-between align-items-center gap-2 font-mono muted-ink" style={{ maxWidth: '1180px', fontSize: '0.72rem' }}>
+          <span>Scikit-Learn Pipeline &bull; shap.TreeExplainer &bull; FastAPI</span>
+          <span>Live &ldquo;What-If&rdquo; Simulator</span>
+        </div>
+      </footer>
     </div>
   );
 }

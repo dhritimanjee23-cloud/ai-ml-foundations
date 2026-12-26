@@ -34,7 +34,6 @@ function formatFeatureName(rawFeature, form) {
   if (cleaned === 'sibsp') return `Siblings / Spouses (${form.sibsp})`;
   if (cleaned === 'parch') return `Parents / Children (${form.parch})`;
 
-  // Fallback for any unexpected transformer output
   return cleaned
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
@@ -47,12 +46,15 @@ function ShapBars({ drivers, form }) {
 
   return (
     <div>
-      <div className="d-flex justify-content-between align-items-center mb-2">
-        <h3 className="h6 fw-bold text-secondary text-uppercase mb-0">
+      <div className="d-flex justify-content-between align-items-center mb-3">
+        <span
+          className="font-mono fw-semibold text-accent text-uppercase"
+          style={{ fontSize: '0.72rem', letterSpacing: '0.1em' }}
+        >
           Top 3 SHAP Drivers
-        </h3>
-        <span className="small text-secondary" style={{ fontSize: '0.72rem' }}>
-          ← Hurts odds &nbsp;|&nbsp; Helps odds →
+        </span>
+        <span className="font-mono muted-ink" style={{ fontSize: '0.68rem' }}>
+          ← Risk &nbsp;|&nbsp; Safety →
         </span>
       </div>
 
@@ -65,52 +67,58 @@ function ShapBars({ drivers, form }) {
 
           return (
             <div key={driver.feature}>
-              {/* Feature label + signed shift */}
-              <div className="d-flex justify-content-between align-items-center small mb-1">
-                <span className="fw-semibold text-dark">{label}</span>
+              <div className="d-flex justify-content-between align-items-center gap-2 mb-1">
+                <span className="small fw-semibold">{label}</span>
                 <span
-                  className={`badge rounded-pill font-monospace ${
-                    isPositive ? 'text-bg-success' : 'text-bg-danger'
+                  className={`font-mono small fw-bold ${
+                    isPositive ? 'text-survive' : 'text-risk'
                   }`}
                 >
                   {isPositive ? `+${pctPoints}` : pctPoints} pp
                 </span>
               </div>
 
-              {/* Center-zero diverging bar */}
-              <div className="d-flex align-items-center bg-light border rounded-pill overflow-hidden" style={{ height: '14px' }}>
-                {/* Negative side (grows left from center) */}
-                <div className="w-50 h-100 d-flex justify-content-end pe-0">
+              {/* Center-zero diverging track */}
+              <div
+                className="d-flex align-items-center rounded-pill overflow-hidden"
+                style={{ height: '10px', backgroundColor: 'var(--track-bg)' }}
+              >
+                <div className="w-50 h-100 d-flex justify-content-end">
                   {!isPositive && (
                     <div
-                      className="bg-danger h-100"
+                      className="h-100"
                       style={{
                         width: `${barWidth}%`,
-                        transition: 'width 0.3s ease',
+                        background: 'var(--risk)',
                         borderRadius: '999px 0 0 999px',
+                        boxShadow: '0 0 12px rgba(242, 109, 109, 0.35)',
+                        transition: 'width 0.35s cubic-bezier(0.22, 1, 0.36, 1)',
                       }}
-                      title={`${pctPoints} percentage points`}
                     />
                   )}
                 </div>
 
-                {/* Zero center line */}
                 <div
-                  className="bg-secondary flex-shrink-0"
-                  style={{ width: '2px', height: '100%', opacity: 0.45 }}
+                  className="flex-shrink-0"
+                  style={{
+                    width: '2px',
+                    height: '100%',
+                    backgroundColor: 'var(--ink-secondary)',
+                    opacity: 0.55,
+                  }}
                 />
 
-                {/* Positive side (grows right from center) */}
-                <div className="w-50 h-100 d-flex justify-content-start ps-0">
+                <div className="w-50 h-100 d-flex justify-content-start">
                   {isPositive && (
                     <div
-                      className="bg-success h-100"
+                      className="h-100"
                       style={{
                         width: `${barWidth}%`,
-                        transition: 'width 0.3s ease',
+                        background: 'var(--survive)',
                         borderRadius: '0 999px 999px 0',
+                        boxShadow: '0 0 12px rgba(45, 212, 167, 0.35)',
+                        transition: 'width 0.35s cubic-bezier(0.22, 1, 0.36, 1)',
                       }}
-                      title={`+${pctPoints} percentage points`}
                     />
                   )}
                 </div>
@@ -120,8 +128,8 @@ function ShapBars({ drivers, form }) {
         })}
       </div>
 
-      <p className="text-secondary mt-3 mb-0" style={{ fontSize: '0.75rem' }}>
-        Values are shown in <strong>percentage points (pp)</strong>—how much each feature pushed the predicted survival probability up or down.
+      <p className="muted-ink mt-3 mb-0" style={{ fontSize: '0.73rem' }}>
+        Shown in <strong>percentage points (pp)</strong>—exact push up or down from the model&apos;s baseline expectation.
       </p>
     </div>
   );
